@@ -50,6 +50,14 @@ const P = joinpath(@__DIR__, "problems")
         @test quadprog(joinpath(P, "beam.qp.json")).x == [0.75, 0.25]
     end
 
+    @testset "a result without a finite number reads it as NaN" begin
+        r = JulixOptim.result_of("""{"status":"solved inaccurate","x":[null,1.5],"objective":null,"iterations":3.0,"solve_time":0.0}""")
+        @test isnan(r.x[1]) && r.x[2] == 1.5
+        @test isnan(r.objective)
+        @test r.status == "solved inaccurate"
+        @test_throws ArgumentError JulixOptim.result_of("""{"error":"problem: x"}""")
+    end
+
     @testset "concurrent calls take turns" begin
         rs = fetch.([Threads.@spawn linprog(joinpath(P, "plan.lp.json")) for _ in 1:8])
         @test all(r -> r.x == [2.999999999999999, 2.000000000000001], rs)

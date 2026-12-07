@@ -60,19 +60,30 @@ function instance()
 end
 
 function solve(kind::Integer, problem::AbstractString)
-    lock(LOCK) do
+    text = lock(LOCK) do
         it = instance()
         bytes = codeunits(problem)
         ptr = call(it, "pb_opt_alloc", length(bytes))
-        GC.@preserve bytes unsafe_copyto!(memory_base(it) + ptr, pointer(bytes), length(bytes))
-        out = call(it, "pb_opt_solve", kind, ptr, length(bytes))
-        size = call(it, "pb_opt_result_size")
-        text = unsafe_string(memory_base(it) + out, size)
-        call(it, "pb_opt_free", ptr; results=0)
-        r = JSON.parse(text)
-        haskey(r, "error") && throw(ArgumentError(r["error"]))
-        Result(Float64.(r["x"]), r["objective"], r["status"], round(Int, r["iterations"]), r["solve_time"])
+        try  # the problem's memory goes on every path: a trap too, in the one shared instance
+            GC.@preserve bytes unsafe_copyto!(memory_base(it) + ptr, pointer(bytes), length(bytes))
+            out = call(it, "pb_opt_solve", kind, ptr, length(bytes))
+            size = call(it, "pb_opt_result_size")
+            unsafe_string(memory_base(it) + out, size)
+        finally
+            call(it, "pb_opt_free", ptr; results=0)
+        end
     end
+    result_of(text)
+end
+
+# A number of the result: the module writes NaN and ±Inf as null (JSON has neither), so null is NaN here.
+number(v) = v === nothing ? NaN : Float64(v)
+
+"""The module's result JSON as a [`Result`](@ref), or the error it says as an `ArgumentError`."""
+function result_of(text::AbstractString)
+    r = JSON.parse(text)
+    haskey(r, "error") && throw(ArgumentError(r["error"]))
+    Result(number.(r["x"]), number(r["objective"]), r["status"], round(Int, number(r["iterations"])), number(r["solve_time"]))
 end
 
 # A bound that is ±Inf is null in the toolkit's JSON; a right-hand side that is, OSQP's infinity.
