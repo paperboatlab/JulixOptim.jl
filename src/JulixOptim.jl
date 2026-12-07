@@ -1,0 +1,135 @@
+"""
+    JulixOptim
+
+Linear and quadratic programs in Julia, solved by the Paperboat optimization toolkit's own code (OSQP 1.0.0) as
+`optimization.wasm`, the module simplicial-toolkit-optimization builds and releases, run in Wasmtime with the
+station engine's config. So Julix and Simplicial give the same answers to the same problem.
+
+    quadprog(H, f; A, b, Aeq, beq, lb, ub, x0, options...)   min ½xᵀHx + fᵀx
+    linprog(f; A, b, Aeq, beq, lb, ub, options...)           min fᵀx
+    quadprog(file), linprog(file)                            a toolkit problem file (*.qp.json, *.lp.json)
+
+subject to `A*x ≤ b`, `Aeq*x = beq` and `lb ≤ x ≤ ub` (MATLAB's names). `options`: `eps_abs`, `eps_rel`,
+`max_iter`, `polish` and `display` ("off", "final" or "iter"). Each returns a [`Result`](@ref).
+"""
+module JulixOptim
+
+using Artifacts
+using JSON
+
+export quadprog, linprog, fmincon, Result
+
+include("wasm.jl")
+
+"""The solve's `x`, `objective`, `status` (OSQP's: "solved", "primal infeasible", …), `iterations` and `solve_time`
+(seconds, inside the module)."""
+struct Result
+    x::Vector{Float64}
+    objective::Float64
+    status::String
+    iterations::Int
+    solve_time::Float64
+end
+
+Base.show(io::IO, r::Result) =
+    print(io, "Result(", r.status, ", objective = ", r.objective, ", x = ", r.x, ", ", r.iterations, " iterations)")
+
+const ABI = 1
+const EXPORTS = ["_initialize", "pb_opt_abi", "pb_opt_alloc", "pb_opt_free", "pb_opt_solve", "pb_opt_result_size"]
+const INSTANCE = Ref{Any}(nothing)
+const LOCK = ReentrantLock()
+
+libwasmtime() = begin
+    root = artifact"wasmtime"
+    dir = joinpath(root, only(filter(d -> isdir(joinpath(root, d)), readdir(root))))
+    Sys.iswindows() ? joinpath(dir, "lib", "wasmtime.dll") :
+    Sys.isapple() ? joinpath(dir, "lib", "libwasmtime.dylib") : joinpath(dir, "lib", "libwasmtime.so")
+end
+
+"""The module's path: the released one (Artifacts.toml), or `ENV["JULIXOPTIM_MODULE"]` to try a build of the
+toolkit's `wasm/build.sh` before it is released."""
+module_path() = haskey(ENV, "JULIXOPTIM_MODULE") ? ENV["JULIXOPTIM_MODULE"] : joinpath(artifact"optimization_wasm", "optimization.wasm")
+
+function instance()
+    INSTANCE[] === nothing || return INSTANCE[]
+    it = instantiate(libwasmtime(), read(module_path()), EXPORTS)
+    call(it, "_initialize"; results=0)  # a reactor: its constructors
+    abi = call(it, "pb_opt_abi")
+    abi == ABI || error("optimization.wasm has ABI $abi, JulixOptim needs $ABI")
+    INSTANCE[] = it
+end
+
+function solve(kind::Integer, problem::AbstractString)
+    text = lock(LOCK) do
+        it = instance()
+        bytes = codeunits(problem)
+        ptr = call(it, "pb_opt_alloc", length(bytes))
+        try  # the problem's memory goes on every path: a trap too, in the one shared instance
+            GC.@preserve bytes unsafe_copyto!(memory_base(it) + ptr, pointer(bytes), length(bytes))
+            out = call(it, "pb_opt_solve", kind, ptr, length(bytes))
+            size = call(it, "pb_opt_result_size")
+            unsafe_string(memory_base(it) + out, size)
+        finally
+            call(it, "pb_opt_free", ptr; results=0)
+        end
+    end
+    result_of(text)
+end
+
+# A number of the result: the module writes NaN and ±Inf as null (JSON has neither), so null is NaN here.
+number(v) = v === nothing ? NaN : Float64(v)
+
+"""The module's result JSON as a [`Result`](@ref), or the error it says as an `ArgumentError`."""
+function result_of(text::AbstractString)
+    r = JSON.parse(text)
+    haskey(r, "error") && throw(ArgumentError(r["error"]))
+    Result(number.(r["x"]), number(r["objective"]), r["status"], round(Int, number(r["iterations"])), number(r["solve_time"]))
+end
+
+# A bound that is ±Inf is null in the toolkit's JSON; a right-hand side that is, OSQP's infinity.
+bounds(v) = v === nothing ? nothing : [isinf(x) ? nothing : Float64(x) for x in v]
+rhs(v) = v === nothing ? nothing : [isinf(x) ? copysign(1e30, x) : Float64(x) for x in v]
+rows(M) = M === nothing ? nothing : [Float64.(collect(r)) for r in eachrow(M)]
+
+function problem_json(; H=nothing, f, A=nothing, b=nothing, Aeq=nothing, beq=nothing, lb=nothing, ub=nothing,
+                      x0=nothing, options...)
+    doc = Dict{String,Any}("f" => Float64.(f))
+    H === nothing || (doc["H"] = rows(H))
+    A === nothing || (doc["A"] = rows(A); doc["b"] = rhs(b))
+    Aeq === nothing || (doc["Aeq"] = rows(Aeq); doc["beq"] = rhs(beq))
+    lb === nothing || (doc["lb"] = bounds(lb))
+    ub === nothing || (doc["ub"] = bounds(ub))
+    x0 === nothing || (doc["x0"] = Float64.(x0))
+    isempty(options) || (doc["options"] = Dict{String,Any}(String(k) => v for (k, v) in options))
+    JSON.json(doc)
+end
+
+"""
+    quadprog(H, f; A, b, Aeq, beq, lb, ub, x0, options...) -> Result
+    quadprog(file) -> Result
+
+Minimise `½xᵀHx + fᵀx` subject to `A*x ≤ b`, `Aeq*x = beq`, `lb ≤ x ≤ ub`. `H` is symmetric (its upper triangle is
+read). `x0` warm-starts the solve. From a file: the toolkit's QP problem JSON (`*.qp.json`).
+"""
+quadprog(H::AbstractMatrix, f::AbstractVector; kw...) = solve(1, problem_json(; H, f, kw...))
+quadprog(file::AbstractString) = solve(1, read(file, String))
+
+"""
+    linprog(f; A, b, Aeq, beq, lb, ub, options...) -> Result
+    linprog(file) -> Result
+
+Minimise `fᵀx` subject to `A*x ≤ b`, `Aeq*x = beq`, `lb ≤ x ≤ ub`. From a file: the toolkit's LP problem JSON
+(`*.lp.json`).
+"""
+linprog(f::AbstractVector; kw...) = solve(0, problem_json(; f, kw...))
+linprog(file::AbstractString) = solve(0, read(file, String))
+
+"""
+    fmincon(...)
+
+Not in this version: the toolkit's nonlinear solver (Ipopt) doesn't build for WebAssembly, and which solver takes
+its place is still open.
+"""
+fmincon(args...; kw...) = error("fmincon isn't in this version of JulixOptim: QP and LP only (quadprog, linprog)")
+
+end  # module
