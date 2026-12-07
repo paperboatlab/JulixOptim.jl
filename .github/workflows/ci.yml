@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Julia ${{ matrix.julia }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        julia: ["1.11", "1.10"]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia }}
+      - name: Test
+        run: julia --threads=2 --project -e 'using Pkg; Pkg.test()'
+
+  # Julix runs Julia in Paperboat's julia runtime: this image, pinned by digest as paperboat's
+  # runtimes/julia/runtime.toml pins it
+  runtime:
+    name: In the julia runtime's image (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: |
+          docker run --rm -v "$PWD:/src:ro" \
+            docker.io/library/julia@sha256:d291bad1d6ceb1c41571d50c3f382b9fa3588473d8564ef817675958f2dbb753 \
+            sh -euc 'cp -r /src /work && cd /work && julia --threads=2 --project -e "using Pkg; Pkg.test()"'
