@@ -1,10 +1,12 @@
+using JSON
 using JulixOptim
 using Test
 
 const P = joinpath(@__DIR__, "problems")
 
 # The expected results are the toolkit's own: simplicial-toolkit-optimization's CI requires optimization.wasm and the
-# native toolkit to give these, digit for digit, on the same problems (wasm/check.py, paperboat_optimization_abi).
+# native toolkit to give these, digit for digit for QP and LP, and the NLPs within 1e-9 (the C library's pow, exp…
+# differ natively); the module and Simplicial's optimization plugin give the NLPs' bits too.
 @testset "JulixOptim" begin
     @testset "a QP file, as Simplicial's qp block reads it" begin
         r = quadprog(joinpath(P, "beam.qp.json"))
@@ -46,7 +48,7 @@ const P = joinpath(@__DIR__, "problems")
 
     @testset "what doesn't fit is said, and the module keeps working" begin
         @test_throws ArgumentError quadprog([1.0 0; 0 1], [1.0])
-        @test_throws ErrorException fmincon("x(1)^2", [1.0])
+        @test_throws ArgumentError fmincon(x -> x[1]^2, [1.0])
         @test quadprog(joinpath(P, "beam.qp.json")).x == [0.75, 0.25]
     end
 
@@ -56,6 +58,76 @@ const P = joinpath(@__DIR__, "problems")
         @test isnan(r.objective)
         @test r.status == "solved inaccurate"
         @test_throws ArgumentError JulixOptim.result_of("""{"error":"problem: x"}""")
+    end
+
+    # NLP (simplicial-toolkit-optimization#19): optimization.wasm's ABI 2. The released module (Artifacts.toml) has ABI 1 until the toolkit's next
+    # release; CI's "module" job builds ABI 2 from the toolkit and runs these with JULIXOPTIM_MODULE.
+    if JulixOptim.abi() >= 2
+        @testset "fmincon: an NLP file, as Simplicial's nlp block reads it" begin
+            r = fmincon(joinpath(P, "exp-constrained.nlp.json"))
+            @test r.status == "solved"
+            @test r.x == [-9.547405032435861, 1.047405032435812]
+            @test r.objective == 0.023550379472547785
+            @test r.iterations == 12
+            r = fmincon(joinpath(P, "hs071.nlp.json"))
+            @test r.x == [1.0000000000000435, 4.742996061942787, 3.8211546690750606, 1.3794076387475138]
+            @test r.objective == 17.014017245574333
+            @test fmincon(joinpath(P, "infeasible.nlp.json")).status == "infeasible"
+        end
+
+        @testset "fmincon: Julia values, the same bits as the file" begin
+            r = fmincon("exp(x(1))*(4*x(1)^2 + 2*x(2)^2 + 4*x(1)*x(2) + 2*x(2) + 1)", [-1, 1];
+                        nonlcon=(c=["1.5 + x(1)*x(2) - x(1) - x(2)", "-x(1)*x(2) - 10"],))
+            @test r.x == [-9.547405032435861, 1.047405032435812]
+            r = fmincon("x(1)*x(4)*(x(1) + x(2) + x(3)) + x(3)", [1, 5, 5, 1]; lb=fill(1, 4), ub=fill(5, 4),
+                        nonlcon=Dict("c" => "25 - x(1)*x(2)*x(3)*x(4)", "ceq" => "x(1)^2 + x(2)^2 + x(3)^2 + x(4)^2 - 40"))
+            @test r.x == fmincon(joinpath(P, "hs071.nlp.json")).x
+            r = fmincon("(x(1) - 3)^2 + (x(2) + 1)^2 + x(1)*x(2)", [0.5, 0.5]; A=[1.0 2; -1 1], b=[2.0, 1],
+                        lb=[0, 0], ub=[2, 2])
+            @test r.x == [1.999999999999974, 5.748820190339377e-14]
+            @test r.objective == 2.000000000000282
+            r = fmincon("(x(1) - 1)^2 + (x(2) - 2)^2", [0.5, 1.5]; Aeq=[1.0 1], beq=[2.0], lb=[0, 0], ub=[2, 2],
+                        nonlcon=(c="x(1)^2 + x(2)^2 - 2",))
+            @test r.x == [0.999831848360283, 1.0001681516397354]
+            @test r.iterations == 64
+        end
+
+        @testset "fmincon: another algorithm, and options" begin
+            r = fmincon("100*(x(2) - x(1)^2)^2 + (1 - x(1))^2", [0, 0]; nonlcon=(c=["x(1)^2 + x(2)^2 - 1"],),
+                        algorithm="cobyla", max_iter=2000)
+            @test r.status == "solved"
+            @test r.x == [0.7864152310644441, 0.617698214632977]
+            @test r.iterations == 605
+            r = fmincon("100*(x(2) - x(1)^2)^2 + (1 - x(1))^2", [0, 0]; nonlcon=(c=["x(1)^2 + x(2)^2 - 1"],),
+                        algorithm="cobyla", max_iter=20)
+            @test r.status == "max iter"
+            @test r.iterations == 20
+            @test_throws ArgumentError fmincon("x(1)^2", [1.0]; algorithm="no such solver")
+            @test_throws ArgumentError fmincon("x(3)^2", [1.0])
+            @test fmincon("x(1)^2", [1.0]).x[1] ≈ 0 atol = 1e-6
+        end
+
+        # The toolkit's own results for the same files (its wasm/check.py, in CI): the same bits
+        if haskey(ENV, "JULIXOPTIM_TOOLKIT_NLP")
+            @testset "fmincon gives the toolkit's results" begin
+                files = sort(filter(f -> endswith(f, ".nlp.json"), readdir(P; join=true)))
+                lines = readlines(ENV["JULIXOPTIM_TOOLKIT_NLP"])
+                @test length(lines) == length(files)
+                for (file, line) in zip(files, lines)
+                    want = JSON.parse(line)
+                    r = fmincon(file)
+                    @test r.status == want["status"]
+                    @test r.x == Float64.(want["x"])
+                    @test r.objective == Float64(want["objective"])
+                    @test r.iterations == want["iterations"]
+                end
+            end
+        end
+    else
+        @testset "fmincon says it needs ABI 2" begin
+            @test_throws ErrorException fmincon("x(1)^2", [1.0])
+            @test quadprog(joinpath(P, "beam.qp.json")).x == [0.75, 0.25]
+        end
     end
 
     @testset "concurrent calls take turns" begin

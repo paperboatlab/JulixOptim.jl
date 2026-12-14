@@ -39,3 +39,44 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" \
             docker.io/library/julia@sha256:d291bad1d6ceb1c41571d50c3f382b9fa3588473d8564ef817675958f2dbb753 \
             sh -euc 'cp -r /src /work && cd /work && julia --threads=2 --project -e "using Pkg; Pkg.test()"'
+
+  # fmincon (simplicial-toolkit-optimization#19) needs optimization.wasm's ABI 2 (NLP), which the released module (Artifacts.toml) doesn't have yet:
+  # this job builds it from the toolkit at this commit (simplicial-toolkit-optimization#28) with its wasm/build.sh,
+  # and runs the tests on it, with the toolkit's own results for the same problems. Artifacts.toml moves to the
+  # toolkit's next release, and this job to it.
+  module:
+    name: fmincon on the toolkit's optimization.wasm (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      TOOLKIT_COMMIT: 2498cef12e0fe4a67b75a3430948a0d23841f512
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: paperboatlab/simplicial-toolkit-optimization
+          ref: ${{ env.TOOLKIT_COMMIT }}
+          path: toolkit
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.11"
+      - name: Build optimization.wasm
+        run: CONTAINER_ENGINE=docker toolkit/wasm/build.sh "$RUNNER_TEMP/module"
+      - name: The toolkit's results for the test problems
+        run: |
+          pip install -q --require-hashes -r toolkit/wasm/requirements.txt
+          python3 toolkit/wasm/check.py "$RUNNER_TEMP/module/optimization.wasm" nlp "$RUNNER_TEMP/nlp.jsonl" \
+            $(ls test/problems/*.nlp.json | LC_ALL=C sort) > /dev/null
+          cat "$RUNNER_TEMP/nlp.jsonl"
+      - name: Test
+        env:
+          JULIXOPTIM_MODULE: ${{ runner.temp }}/module/optimization.wasm
+          JULIXOPTIM_TOOLKIT_NLP: ${{ runner.temp }}/nlp.jsonl
+        run: julia --threads=2 --project -e 'using Pkg; Pkg.test()'
