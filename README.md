@@ -1,3 +1,6 @@
+> [!NOTE]
+> Versions before 1.0.0 are pre-release software and may change.
+
 # JulixOptim.jl
 
 Linear and quadratic programs in Julia, solved by the [Paperboat](https://github.com/paperboatlab/paperboat)
