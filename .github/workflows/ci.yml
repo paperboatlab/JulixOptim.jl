@@ -12,7 +12,11 @@ jobs:
       fail-fast: false
       matrix:
         julia: ["1.11", "1.10"]
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        # GitHub often has no Mac to give, and a job that gets none fails. So a pull request runs on the others, and on
+        # a Mac of ours before the merge.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"]') }}
+        exclude:
+          - { julia: "1.10", os: macos-15 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
