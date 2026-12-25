@@ -2,8 +2,9 @@
     JulixOptim
 
 Linear, quadratic and nonlinear programs in Julia, solved by the Paperboat optimization toolkit's own code (OSQP
-1.0.0; NLopt 2.11.0, SLSQP unless asked) as `optimization.wasm`, the module simplicial-toolkit-optimization builds and releases, run in Wasmtime with the
-station engine's config. So Julix and Simplicial give the same answers to the same problem.
+1.0.0; NLopt 2.11.0, SLSQP unless asked) as `optimization.wasm`, the module simplicial-toolkit-optimization builds and
+releases, run in Wasmtime with the station engine's config. So Julix and Simplicial give the same answers to the same
+problem.
 
     quadprog(H, f; A, b, Aeq, beq, lb, ub, x0, options...)   min ½xᵀHx + fᵀx
     linprog(f; A, b, Aeq, beq, lb, ub, options...)           min fᵀx
@@ -36,9 +37,7 @@ end
 Base.show(io::IO, r::Result) =
     print(io, "Result(", r.status, ", objective = ", r.objective, ", x = ", r.x, ", ", r.iterations, " iterations)")
 
-# The module's ABI: 1 solves LP and QP, 2 adds NLP (fmincon). Either loads; fmincon needs 2.
-const ABIS = (1, 2)
-const NLP_ABI = 2
+const ABI = 2  # the module's: LP, QP and NLP
 const EXPORTS = ["_initialize", "pb_opt_abi", "pb_opt_alloc", "pb_opt_free", "pb_opt_solve", "pb_opt_result_size"]
 const INSTANCE = Ref{Any}(nothing)
 const LOCK = ReentrantLock()
@@ -59,18 +58,13 @@ function instance()
     it = instantiate(libwasmtime(), read(module_path()), EXPORTS)
     call(it, "_initialize"; results=0)  # a reactor: its constructors
     abi = call(it, "pb_opt_abi")
-    abi in ABIS || error("optimization.wasm has ABI $abi, JulixOptim needs one of $(join(ABIS, ", "))")
-    INSTANCE[] = (it, abi)
+    abi == ABI || error("optimization.wasm has ABI $abi, JulixOptim needs $ABI")
+    INSTANCE[] = it
 end
-
-"""The loaded module's ABI."""
-abi() = lock(() -> instance()[2], LOCK)
 
 function solve(kind::Integer, problem::AbstractString)
     text = lock(LOCK) do
-        it, abi = instance()
-        kind == 2 && abi < NLP_ABI &&
-            error("fmincon needs optimization.wasm with ABI $NLP_ABI (NLP); this one has ABI $abi: LP and QP only")
+        it = instance()
         bytes = codeunits(problem)
         ptr = call(it, "pb_opt_alloc", length(bytes))
         try  # the problem's memory goes on every path: a trap too, in the one shared instance
@@ -171,7 +165,7 @@ Minimise `fun(x)` from `x0` subject to `A*x ≤ b`, `Aeq*x = beq`, `lb ≤ x ≤
 expression language (`^`, `exp`, `sin`, …), which the module evaluates: `nonlcon = (c = ["x(1)^2 + x(2)^2 - 1"],)`.
 Options: `algorithm` (NLopt's: "slsqp" unless given, "cobyla", "mma", …), `tol` (1e-7), `max_iter` (500 objective
 evaluations) and `display`. From a file: the toolkit's NLP problem JSON (`*.nlp.json`), which Simplicial's nlp block
-reads. Needs optimization.wasm with ABI 2.
+reads.
 """
 fmincon(fun::AbstractString, x0::AbstractVector; kw...) = solve(2, nlp_json(fun, x0; kw...))
 fmincon(file::AbstractString) = solve(2, read(file, String))
