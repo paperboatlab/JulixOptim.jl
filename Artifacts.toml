@@ -1,11 +1,11 @@
-# optimization.wasm: the optimization toolkit's QP and LP solves, from its release (simplicial-toolkit-optimization's
+# optimization.wasm: the optimization toolkit's LP, QP and NLP solves, from its release (simplicial-toolkit-optimization's
 # wasm/ and CI). Its tree hash is the module's bytes, the same on every machine that builds it.
 [optimization_wasm]
-git-tree-sha1 = "c5b14de434fd64362a237a8953ef9c67b7c24355"
+git-tree-sha1 = "04ed91dff0ed4a9074793c365e3542b853e84591"
 
     [[optimization_wasm.download]]
-    url = "https://github.com/paperboatlab/simplicial-toolkit-optimization/releases/download/v0.2.0/optimization-wasm.tar.gz"
-    sha256 = "b650dfc806b278371a554de1ed7e9379c3f856e3e8040864a0644fa22028d462"
+    url = "https://github.com/paperboatlab/simplicial-toolkit-optimization/releases/download/v0.3.0/optimization-wasm.tar.gz"
+    sha256 = "65ea4c6d4e2f2f1062d22034fd0a328bc04d7076610a05f2393974991ff164cb"
 
 # Wasmtime's C API, 48.0.11: the version paperboat-station runs (paperboat's scripts/wasmtime.sh), from Wasmtime's
 # own release, each sha256 the release's asset digest.

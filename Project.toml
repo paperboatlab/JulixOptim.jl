@@ -1,7 +1,7 @@
 name = "JulixOptim"
 uuid = "3665d0b5-2a22-4e49-b527-388ec6aed423"
 authors = ["paperboatlab"]
-version = "0.1.0"
+version = "0.2.0"
 
 [deps]
 Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
